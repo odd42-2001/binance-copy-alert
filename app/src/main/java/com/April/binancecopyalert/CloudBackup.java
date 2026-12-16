@@ -1,9 +1,15 @@
 package com.April.binancecopyalert;
 
 import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 
 import java.io.ByteArrayInputStream;
@@ -340,6 +346,152 @@ final class CloudBackup {
         for (File file : list) {
             if (file.isFile() && (file.getName().endsWith(".json") || file.getName().endsWith(".sig"))) file.delete();
         }
+    }
+
+    /** 手机存储里的一份本地备份（MediaStore Download 或 App 专属目录里的文件）。 */
+    static final class LocalBackup {
+        final String name;
+        final Uri uri;
+        final String path;
+        final long size;
+        final long time;
+
+        LocalBackup(String name, Uri uri, String path, long size, long time) {
+            this.name = name;
+            this.uri = uri;
+            this.path = path;
+            this.size = size;
+            this.time = time;
+        }
+    }
+
+    /**
+     * 一键导出到手机存储，不用系统文件选择器：Android 10+ 经 MediaStore 写 Download/（无需权限），
+     * 同时留一份在 App 专属目录 files/backup（不用权限，App 一定能读回）。
+     * 返回给人看的位置（如 "Download/binance-copy-alert-backup-….json"）；全失败返回 null。
+     */
+    static String exportToPhoneStorage(Context context, String json) {
+        String name = fileName(System.currentTimeMillis());
+        byte[] data;
+        try { data = json.getBytes("UTF-8"); } catch (Exception e) { return null; }
+        String where = null;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                ContentResolver resolver = context.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
+                Uri item = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (item != null) {
+                    OutputStream out = resolver.openOutputStream(item);
+                    if (out != null) {
+                        try { out.write(data); out.flush(); } finally { try { out.close(); } catch (Exception ignored) {} }
+                        where = "Download/" + name;
+                    } else {
+                        try { resolver.delete(item, null, null); } catch (Exception ignored) {}
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        try {
+            File own = context.getExternalFilesDir("backup");
+            if (own != null) {
+                if (!own.exists()) own.mkdirs();
+                File f = new File(own, name);
+                FileOutputStream out = new FileOutputStream(f);
+                try { out.write(data); } finally { try { out.close(); } catch (Exception ignored) {} }
+                if (where == null) where = f.getAbsolutePath();
+            }
+        } catch (Exception ignored) {}
+        if (where == null) {
+            try {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (dir != null && (dir.isDirectory() || dir.mkdirs())) {
+                    File f = new File(dir, name);
+                    FileOutputStream out = new FileOutputStream(f);
+                    try { out.write(data); } finally { try { out.close(); } catch (Exception ignored) {} }
+                    where = "Download/" + name;
+                }
+            } catch (Exception ignored) {}
+        }
+        if (where != null) markLast(context, System.currentTimeMillis());
+        return where;
+    }
+
+    /** 列出手机存储里的备份文件：MediaStore Download + App 专属 backup 目录 + 公共 Download 直读兜底。 */
+    static List<LocalBackup> listLocalBackups(Context context) {
+        List<LocalBackup> out = new ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        if (Build.VERSION.SDK_INT >= 29) {
+            Cursor c = null;
+            try {
+                ContentResolver resolver = context.getContentResolver();
+                c = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    new String[] { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED },
+                    MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?", new String[] { "binance-copy-alert-backup%" }, null);
+                if (c != null) {
+                    int idCol = c.getColumnIndex(MediaStore.MediaColumns._ID);
+                    int nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                    int sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE);
+                    int dateCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+                    while (c.moveToNext()) {
+                        String n = nameCol >= 0 ? c.getString(nameCol) : null;
+                        if (n == null || !n.endsWith(".json")) continue;
+                        long id = idCol >= 0 ? c.getLong(idCol) : -1;
+                        Uri uri = id >= 0 ? ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id) : null;
+                        long size = sizeCol >= 0 ? c.getLong(sizeCol) : 0;
+                        long time = dateCol >= 0 ? c.getLong(dateCol) * 1000L : 0;
+                        if (seen.add(n)) out.add(new LocalBackup(n, uri, null, size, time));
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) try { c.close(); } catch (Exception ignored) {}
+            }
+        }
+        try {
+            File own = context.getExternalFilesDir("backup");
+            if (own != null && own.isDirectory()) {
+                File[] list = own.listFiles();
+                if (list != null) {
+                    for (File f : list) {
+                        if (!f.isFile() || !f.getName().endsWith(".json")) continue;
+                        if (seen.add(f.getName())) out.add(new LocalBackup(f.getName(), null, f.getAbsolutePath(), f.length(), f.lastModified()));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (dir != null && dir.isDirectory()) {
+                File[] list = dir.listFiles();
+                if (list != null) {
+                    for (File f : list) {
+                        String n = f.getName();
+                        if (!f.isFile() || !n.startsWith("binance-copy-alert-backup") || !n.endsWith(".json")) continue;
+                        if (seen.add(n)) out.add(new LocalBackup(n, null, f.getAbsolutePath(), f.length(), f.lastModified()));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        Collections.sort(out, new java.util.Comparator<LocalBackup>() {
+            @Override public int compare(LocalBackup a, LocalBackup b) {
+                return Long.compare(b.time, a.time);
+            }
+        });
+        return out;
+    }
+
+    /** 读一份本地备份（优先能直读的文件路径，其次 MediaStore 的 content://）。 */
+    static String readLocalBackup(Context context, LocalBackup file) throws Exception {
+        if (file.path != null) {
+            File f = new File(file.path);
+            if (f.isFile()) return readText(f);
+        }
+        if (file.uri != null) return readFromUri(context, file.uri);
+        throw new IllegalStateException("找不到备份文件");
     }
 
     /** 压缩成可放进剪贴板/聊天窗口的文本口令。 */

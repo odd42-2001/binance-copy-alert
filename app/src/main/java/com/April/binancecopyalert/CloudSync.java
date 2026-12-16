@@ -358,7 +358,8 @@ final class CloudSync {
                         }
                         boolean settled = saved.isEmpty() || now - pendingSince >= UPLOAD_SETTLE_MS;
                         long sinceAttempt = now - lastAttemptAt;
-                        if (!stamp.equals(saved) && settled && sinceAttempt >= Math.max(UPLOAD_MIN_MS, backoff)) {
+                        boolean hasTargets = !Targets.load(prefs(app)).isEmpty();
+                        if (!stamp.equals(saved) && settled && hasTargets && sinceAttempt >= Math.max(UPLOAD_MIN_MS, backoff)) {
                             lastAttemptAt = now;
                             prefs(app).edit().putLong(P_AUTO_ATTEMPT_AT, now).apply();
                             boolean firstRun = saved.isEmpty();
@@ -431,18 +432,23 @@ final class CloudSync {
         markSynced(app);
     }
 
-    /** 看远端：tag 变了才拉一次；内容哈希相同只更新 tag，不同就应用到本机并广播。 */
+    /**
+     * 看远端：tag 变了才拉一次比对。**绝不自动用云端覆盖本机**——旧版本正是
+     * 在这里直接 restore，把云端一份很早的空备份盖到手机上，清掉了本机全部
+     * 跟单员/成交档案/持仓。只有新手机首次登录（本机完全没数据）才在
+     * adoptRemoteOnce 里恢复；有本机数据时只在设置页提示，由用户手动选择恢复。
+     */
     private static void probeRemote(Context app) throws Exception {
         String tag = remoteTag(app);
         if (tag == null) return;                     // 还没登录齐全/地址空
         if (!tag.isEmpty() && tag.equals(prefs(app).getString(P_AUTO_TAG, ""))) return;
         if (tag.isEmpty()) {
-            // 云端没有文件：本机有内容就补传一份，别让另一台手机等不到。
+            // 云端没有文件：本机有内容就补传一份，但本机连跟单员都没有时不要拿空数据覆盖。
             String stamp = localStamp(app);
-            if (!prefs(app).getString(P_AUTO_STAMP, "").isEmpty()) {
+            if (!prefs(app).getString(P_AUTO_STAMP, "").isEmpty()
+                    && !Targets.load(prefs(app)).isEmpty()) {
                 uploadNow(app, stamp);
             }
-
             return;
         }
         String json = fetchSaved(app);
@@ -452,16 +458,11 @@ final class CloudSync {
             prefs(app).edit().putString(P_AUTO_TAG, tag).commit();
             return;
         }
-        CloudBackup.restore(app, json);
+        // 云端与本机不一致：只记下 tag/提示，不覆盖本机。
         prefs(app).edit()
             .putString(P_AUTO_TAG, tag)
-            .putString(P_AUTO_HASH, hash)
-            .putString(P_AUTO_STAMP, localStamp(app))
-            .putString(P_AUTO_LOCAL_AT, CloudBackup.timeText(System.currentTimeMillis()))
-            .putString(P_AUTO_STATE, "已应用另一台手机的同步 · " + CloudBackup.timeText(System.currentTimeMillis()))
+            .putString(P_AUTO_STATE, "云端备份与本机不一致（未自动覆盖本机数据；可在云同步里手动从云端恢复）")
             .commit();
-        markSynced(app);
-        sendRestored(app);
     }
 
     /** 登录成功、恢复之后都要调用：先清掉旧标记，让循环重新比一次。 */
@@ -483,6 +484,14 @@ final class CloudSync {
         try {
             boolean localEmpty = Targets.load(context.getSharedPreferences(CopyWatchService.PREFS, Context.MODE_PRIVATE)).isEmpty();
             if (!localEmpty) return false;
+            // 只有「新手机」（没有任何本机档案/持仓文件）才自动采纳云端；
+            // 本机有档案但跟单员列表被清空时也不自动恢复，避免误覆盖。
+            java.io.File files = context.getFilesDir();
+            if (files != null) {
+                java.io.File archive = new java.io.File(files, "archive");
+                String[] names = archive.list();
+                if (names != null && names.length > 0) return false;
+            }
             String tag = remoteTag(context);
             if (tag == null || tag.isEmpty()) return false;
             String json = fetchSaved(context);
@@ -678,6 +687,7 @@ final class CloudSync {
         if (!loggedIn(app)) return;
         final String stamp = localStamp(app);
         SharedPreferences sp = prefs(app);
+        if (Targets.load(sp).isEmpty()) return;   // 本机没有跟单员时不要拿空数据覆盖云端
         if (stamp.equals(sp.getString(P_AUTO_STAMP, ""))) return;
         long now = System.currentTimeMillis();
         if (now < sp.getLong(P_AUTO_BACKOFF_UNTIL, 0L)) return;   // 失败退避期间 onStop 也不要再试

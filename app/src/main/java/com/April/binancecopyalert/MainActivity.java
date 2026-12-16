@@ -527,7 +527,6 @@ public class MainActivity extends Activity {
     @Override protected void onStop() {
         // 引擎不随 onStop 停：Eta 浮窗盖过来时 App 会 onStop，但用户仍然要看每秒的价格。
         // 只有 onDestroy（Activity 真正销毁）才停引擎；切走时 tick 仍然更新报价，价格变化照样写进 View。
-        handler.removeCallbacks(priceTick);
         if (alertPopup != null) {
             cancelAutoDismiss(alertPopup);
             if (alertPopup.isShowing()) alertPopup.dismiss();
@@ -540,6 +539,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         priceEngineRunning = false;
+        handler.removeCallbacks(priceTick);
         for (AlertDialog pendingAuto : new java.util.ArrayList<>(autoDismissRunnables.keySet())) {
             cancelAutoDismiss(pendingAuto);
         }
@@ -4071,6 +4071,38 @@ public class MainActivity extends Activity {
         btnLogin.setOnClickListener(v -> cloudLogin(provider.getSelectedItemPosition(), account.getText().toString(),
             password.getText().toString(), urlInput.getText().toString(), CloudBackup.includeKeys(this), btnLogin, dialog));
 
+        LinearLayout.LayoutParams lr = params(-1, -2); lr.topMargin = dp(12);
+        TextView localGateTitle = text("已经导出过备份？不登录也能从本机恢复：", 12, INK2);
+        localGateTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        panel.addView(localGateTitle, lr);
+
+        final TextView gatePhoneRestore = button("从手机存储里的备份恢复");
+        LinearLayout.LayoutParams gpr = params(-1, -2); gpr.topMargin = dp(8);
+        panel.addView(gatePhoneRestore, gpr);
+        gatePhoneRestore.setOnClickListener(v -> {
+            loginGateSkipped = true;
+            dialog.dismiss();
+            showLocalRestoreDialog();
+        });
+
+        final TextView gatePaste = button("粘贴备份口令恢复");
+        LinearLayout.LayoutParams gp2 = params(-1, -2); gp2.topMargin = dp(8);
+        panel.addView(gatePaste, gp2);
+        gatePaste.setOnClickListener(v -> {
+            loginGateSkipped = true;
+            dialog.dismiss();
+            showPasteBackupCodeDialog();
+        });
+
+        final TextView gateClip = button("从剪贴板恢复");
+        LinearLayout.LayoutParams gc2 = params(-1, -2); gc2.topMargin = dp(8);
+        panel.addView(gateClip, gc2);
+        gateClip.setOnClickListener(v -> {
+            loginGateSkipped = true;
+            dialog.dismiss();
+            restoreFromClipboard();
+        });
+
         TextView skip = text("暂不登录，先进入本机数据（数据不会自动备份）", 12, MUTED);
         skip.setGravity(Gravity.CENTER);
         skip.setPadding(dp(8), dp(12), dp(8), dp(4));
@@ -4265,6 +4297,68 @@ public class MainActivity extends Activity {
         withKeys.setOnCheckedChangeListener((button, checked) -> prefs.edit().putBoolean(CloudBackup.PREF_KEYS, checked).apply());
         LinearLayout.LayoutParams keyParams = params(-1, -2); keyParams.topMargin = dp(8);
         panel.addView(withKeys, keyParams);
+
+        // 本地备份（不走云盘）：云盘限流/额度用完时也能把数据搬到另一台手机。
+        panel.addView(settingsDivider());
+        TextView localTitle = text("本机备份 · 不走云盘", 13, INK);
+        localTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams localTitleParams = params(-1, -2); localTitleParams.topMargin = dp(10);
+        panel.addView(localTitle, localTitleParams);
+        LinearLayout.LayoutParams localNoteParams = params(-1, -2); localNoteParams.topMargin = dp(2);
+        panel.addView(text("云盘传不上时用这个：导出备份文件传到新手机，在新手机上「从备份文件恢复」；或复制备份口令发过去「从剪贴板恢复」。", 11, MUTED), localNoteParams);
+
+        final TextView btnExportFile = button("导出备份到文件");
+        LinearLayout.LayoutParams exportParams = params(-1, -2); exportParams.topMargin = dp(8);
+        panel.addView(btnExportFile, exportParams);
+        btnExportFile.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            startBackupExport();
+        });
+
+        final TextView btnImportFile = button("从备份文件恢复");
+        LinearLayout.LayoutParams importParams = params(-1, -2); importParams.topMargin = dp(8);
+        panel.addView(btnImportFile, importParams);
+        btnImportFile.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            startBackupImport();
+        });
+
+        final TextView btnCopyCode = button("复制备份口令（发微信/备忘录）");
+        LinearLayout.LayoutParams codeParams = params(-1, -2); codeParams.topMargin = dp(8);
+        panel.addView(btnCopyCode, codeParams);
+        btnCopyCode.setOnClickListener(v -> copyBackupCode(btnCopyCode));
+
+        final TextView btnPasteCode = button("从剪贴板恢复");
+        LinearLayout.LayoutParams pasteParams = params(-1, -2); pasteParams.topMargin = dp(8);
+        panel.addView(btnPasteCode, pasteParams);
+        btnPasteCode.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            restoreFromClipboard();
+        });
+
+        final TextView btnExportPhone = button("导出到手机存储（一键，不用选位置）");
+        LinearLayout.LayoutParams ep2 = params(-1, -2); ep2.topMargin = dp(8);
+        panel.addView(btnExportPhone, ep2);
+        btnExportPhone.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            exportBackupToPhoneStorage();
+        });
+
+        final TextView btnPhoneRestore = button("从手机存储里的备份恢复（不用选位置）");
+        LinearLayout.LayoutParams pr2 = params(-1, -2); pr2.topMargin = dp(8);
+        panel.addView(btnPhoneRestore, pr2);
+        btnPhoneRestore.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            showLocalRestoreDialog();
+        });
+
+        final TextView btnPasteCode2 = button("粘贴备份口令恢复");
+        LinearLayout.LayoutParams pc2 = params(-1, -2); pc2.topMargin = dp(8);
+        panel.addView(btnPasteCode2, pc2);
+        btnPasteCode2.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            showPasteBackupCodeDialog();
+        });
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(false);
@@ -4643,6 +4737,124 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "恢复失败：" + failed.getMessage(), Toast.LENGTH_LONG).show();
                 }
             }));
+    }
+
+    /** 一键导出备份到手机存储（不用系统文件选择器）：Download/ + App 专属备份目录。 */
+    private void exportBackupToPhoneStorage() {
+        final boolean withKeys = CloudBackup.includeKeys(this);
+        final Context app = getApplicationContext();
+        Toast.makeText(this, "正在导出备份…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String message;
+                try {
+                    String json = CloudBackup.buildJson(app, withKeys);
+                    String where = CloudBackup.exportToPhoneStorage(app, json);
+                    if (where != null) {
+                        int kb = Math.max(1, json.getBytes("UTF-8").length / 1024);
+                        message = "已导出备份 " + kb + " KB → " + where;
+                    } else {
+                        message = "导出失败：手机存储写不进去，请改用「导出备份到文件」";
+                    }
+                } catch (Exception failed) {
+                    message = "导出失败：" + failed.getMessage();
+                }
+                final String text = message;
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, text, Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    /** 直接列出手机存储里的备份文件供选择恢复（不用系统文件选择器）。 */
+    private void showLocalRestoreDialog() {
+        final Context app = getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final List<CloudBackup.LocalBackup> files = CloudBackup.listLocalBackups(app);
+                runOnUiThread(() -> {
+                    if (files == null || files.isEmpty()) {
+                        new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("手机存储里没找到备份")
+                            .setMessage("App 只能自动列出它自己导出过的备份。\n用浏览器、微信下载来的备份文件，请点「打开文件选择器」到 Download 里选，或者改用备份口令恢复。")
+                            .setNegativeButton("取消", null)
+                            .setNeutralButton("粘贴备份口令", (d, w) -> showPasteBackupCodeDialog())
+                            .setPositiveButton("打开文件选择器", (d, w) -> startBackupImport())
+                            .show();
+                        return;
+                    }
+                    String[] labels = new String[files.size() + 1];
+                    SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
+                    for (int i = 0; i < files.size(); i++) {
+                        CloudBackup.LocalBackup f = files.get(i);
+                        labels[i] = f.name + "\n" + fmt.format(new java.util.Date(f.time)) + " · " + Math.max(1, f.size / 1024) + " KB";
+                    }
+                    labels[files.size()] = "其他文件…（用系统文件选择器找）";
+                    new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("选择要恢复的备份")
+                        .setItems(labels, (d, which) -> {
+                            if (which >= files.size()) startBackupImport();
+                            else importLocalBackup(files.get(which));
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+                });
+            }
+        }).start();
+    }
+
+    private void importLocalBackup(final CloudBackup.LocalBackup file) {
+        final Context app = getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final String json = CloudBackup.readLocalBackup(app, file);
+                    CloudBackup.parse(json);
+                    runOnUiThread(() -> confirmRestoreBackup(json));
+                } catch (Exception failed) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "读取备份失败：" + failed.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }
+        }).start();
+    }
+
+    /** 手动粘贴以 BCA1: 开头的备份口令恢复（不靠系统文件选择器，也不依赖剪贴板权限）。 */
+    private void showPasteBackupCodeDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("把另一台手机「复制备份口令」得到的文本粘贴到这里（BCA1: 开头）");
+        input.setTextSize(12);
+        input.setTextColor(INK);
+        input.setHintTextColor(FAINT);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(4);
+        input.setMaxLines(8);
+        input.setBackground(fill(FIELD, 14));
+        input.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), 0);
+        box.addView(input, params(-1, -2));
+        new AlertDialog.Builder(this)
+            .setTitle("粘贴备份口令恢复")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("下一步", (d, w) -> {
+                final String text = input.getText().toString().trim();
+                if (text.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "还没有粘贴备份口令", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            CloudBackup.parse(text);
+                            runOnUiThread(() -> confirmRestoreBackup(text));
+                        } catch (Exception failed) {
+                            runOnUiThread(() -> Toast.makeText(MainActivity.this, "备份口令无效：" + failed.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    }
+                }).start();
+            })
+            .show();
     }
 
     /** 统计时间范围起点：0 表示今天本地零点，否则是现在往前 N 天。 */
@@ -6078,7 +6290,7 @@ public class MainActivity extends Activity {
                             // 再多排进来只会让同一 lane 串行第二个品种（多 0.15~0.25s），首屏反而更容易撞到截止。
                             // 所以预算 = 8，focus 超过 8 个时由 wanted() 取前 8 个（onScreenPrices 在前，按可见序）；
                             // 其余品种（滑出屏幕的持仓、最近平仓）按 LRU 轮换进剩余的槽位。
-                            int wantVisible = Math.min(8, focus.size());
+                            int wantVisible = Math.min(PriceTicker.MAX_BEAT, focus.size()); // 屏幕上有几个就看几个（上限 MAX_BEAT）；以前硬编码 8，9 个持仓时第 9 个永远被截掉、价格一直不动
                             int budget = Math.max(PriceTicker.LIVE_SYMBOLS, wantVisible);
                             budget = Math.max(1, Math.min(PriceTicker.MAX_BEAT, budget));
                             final List<String> symbols = PriceTicker.wanted(MainActivity.this, lastMap, focus, budget);
@@ -6365,6 +6577,14 @@ public class MainActivity extends Activity {
         lastListSignature = signature;
         lastSummaryRows = listed;
         renderSummary(listed);
+        // 重建前先清空实时绑定表：随后 build 的新卡片会重新登记自己。
+        // 以前这几个 clear 放在 swapHistory 里，但那时新卡片已经登记完了 —— 一清就把整张表清空，
+        // 结果现价 / 「Nms前」/ 距开仓价% 全都再也不刷新（只有列表重建时才变）。
+        priceViews.clear();
+        priceAgeViews.clear();
+        liveRounds.clear();
+        floatingViews.clear();
+        onScreenPrices.clear();
         // 先把新列表完整建在一个新容器里，建完再一次性替换旧容器：
         // 旧列表仍在屏幕上、滚动位置不受影响，不会出现「清空 → 跳到顶部 → 再填回来」的闪动。
         final LinearLayout fresh = new LinearLayout(this);
@@ -6437,10 +6657,6 @@ public class MainActivity extends Activity {
         if (parent == null) { history = fresh; return; }
         int index = parent.indexOfChild(history);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) history.getLayoutParams();
-        priceViews.clear();
-        priceAgeViews.clear();
-        liveRounds.clear();
-        floatingViews.clear();
         priceFetchAt = 0L;
         final int keepY = contentScroll == null ? 0 : contentScroll.getScrollY();
         fresh.setLayoutParams(lp);
