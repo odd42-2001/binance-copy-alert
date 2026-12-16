@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标底色：浅色纯白，深色见 values-night/colors.xml。与 Eta 图标同一套思路。 -->
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>

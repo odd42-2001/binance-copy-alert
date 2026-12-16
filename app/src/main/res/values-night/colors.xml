@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 深色（跟随系统夜间模式）下的图标底色；浅色用 values/colors.xml 的纯白。 -->
+<resources>
+    <color name="ic_launcher_background">#151515</color>
+</resources>
